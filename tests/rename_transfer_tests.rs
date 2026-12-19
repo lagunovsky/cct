@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use cct::archive::{archive_path_for_roots, read_zst};
 use cct::path_codec::encode_project_dir;
 use cct::rename::{rename_project_in, RenameArgs};
 use cct::transfer::{locate_session_arg, locate_session_in, transfer_sessions_in, LocatedSession};
@@ -15,6 +16,7 @@ use cct::transfer::{locate_session_arg, locate_session_in, transfer_sessions_in,
 struct WorkspaceFixture {
     _tmp: tempfile::TempDir,
     projects: PathBuf,
+    archive: PathBuf,
     work: PathBuf,
 }
 
@@ -23,11 +25,13 @@ impl WorkspaceFixture {
         let tmp = tempfile::tempdir()?;
         let projects = tmp.path().join("projects");
         fs::create_dir_all(&projects)?;
+        let archive = tmp.path().join("archive");
         let work = tmp.path().join("work");
         fs::create_dir_all(&work)?;
         Ok(Self {
             _tmp: tmp,
             projects,
+            archive,
             work,
         })
     }
@@ -80,6 +84,7 @@ fn rename_dry_run_changes_nothing() -> Result<()> {
             dry_run: true,
         },
         &fx.projects,
+        &fx.archive,
     )?;
 
     assert!(
@@ -114,6 +119,7 @@ fn rename_moves_sessions_and_rewrites_cwd() -> Result<()> {
             dry_run: false,
         },
         &fx.projects,
+        &fx.archive,
     )?;
 
     let old_sess = fx.session_dir_for(&old);
@@ -162,6 +168,7 @@ fn rename_cleans_dot_and_parent_components_without_resolving_symlinks() -> Resul
             dry_run: false,
         },
         &fx.projects,
+        &fx.archive,
     )?;
 
     let new_sess = fx.session_dir_for(&new);
@@ -186,6 +193,7 @@ fn rename_with_move_dir_renames_project_dir_too() -> Result<()> {
             dry_run: false,
         },
         &fx.projects,
+        &fx.archive,
     )?;
 
     assert!(!old.exists(), "old dir should be moved away");
@@ -222,6 +230,7 @@ fn rename_does_not_touch_sibling_paths_sharing_a_prefix() -> Result<()> {
             dry_run: false,
         },
         &fx.projects,
+        &fx.archive,
     )?;
 
     let body = read_to_string(&fx.session_dir_for(&new).join("session-p.jsonl"));
@@ -250,11 +259,136 @@ fn rename_refuses_when_target_session_dir_exists() -> Result<()> {
             dry_run: false,
         },
         &fx.projects,
+        &fx.archive,
     );
     assert!(res.is_err(), "rename into existing target must fail");
     // Both still exist
     assert!(fx.session_dir_for(&a).exists());
     assert!(fx.session_dir_for(&b).exists());
+    Ok(())
+}
+
+fn archive_file(fx: &WorkspaceFixture, live: &Path, mtime: std::time::SystemTime) -> Result<()> {
+    let zst = archive_path_for_roots(live, &fx.projects, &fx.archive).unwrap();
+    fs::create_dir_all(zst.parent().unwrap())?;
+    fs::write(&zst, zstd::encode_all(&fs::read(live)?[..], 3)?)?;
+    fs::File::options().write(true).open(&zst)?.set_modified(mtime)?;
+    fs::remove_file(live)?;
+    Ok(())
+}
+
+fn rename_args(old: &Path, new: &Path, move_dir: bool, dry_run: bool) -> RenameArgs {
+    RenameArgs {
+        old_arg: old.to_string_lossy().into_owned(),
+        new_arg: new.to_string_lossy().into_owned(),
+        move_dir,
+        dry_run,
+    }
+}
+
+#[test]
+fn rename_moves_archived_sessions_and_rewrites_cwd() -> Result<()> {
+    let fx = WorkspaceFixture::new()?;
+    let old = fx.make_project("app", &[("live", "a"), ("cold", "b")])?;
+    let new = fx.work.join("renamed");
+    let sess = fx.session_dir_for(&old);
+    let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let tool = sess.join("cold/tool-results/t.txt");
+    fs::create_dir_all(tool.parent().unwrap())?;
+    fs::write(&tool, format!("{0}/src {0}2", old.display()))?;
+    archive_file(&fx, &tool, mtime)?;
+    archive_file(&fx, &sess.join("cold.jsonl"), mtime)?;
+    let old_archive = fx.archive.join(encode_project_dir(&old.to_string_lossy()));
+    let new_archive = fx.archive.join(encode_project_dir(&new.to_string_lossy()));
+
+    rename_project_in(rename_args(&old, &new, true, true), &fx.projects, &fx.archive)?;
+    assert!(old_archive.exists() && !new_archive.exists(), "dry run");
+
+    rename_project_in(rename_args(&old, &new, true, false), &fx.projects, &fx.archive)?;
+    assert!(!old_archive.exists());
+    assert!(fx.session_dir_for(&new).join("live.jsonl").exists());
+    let log = new_archive.join("cold.jsonl.zst");
+    let body = String::from_utf8(read_zst(&log)?)?;
+    assert!(body.contains(&format!("\"cwd\":\"{}\"", new.display())), "{body}");
+    assert_eq!(fs::metadata(&log)?.modified()?, mtime, "mtime is the last activity");
+    assert_eq!(
+        String::from_utf8(read_zst(&new_archive.join("cold/tool-results/t.txt.zst"))?)?,
+        format!("{}/src {}2", new.display(), old.display())
+    );
+    Ok(())
+}
+
+#[test]
+fn rename_works_when_every_session_is_archived() -> Result<()> {
+    let fx = WorkspaceFixture::new()?;
+    let old = fx.make_project("app", &[("cold", "b")])?;
+    let new = fx.work.join("renamed");
+    let sess = fx.session_dir_for(&old);
+    archive_file(&fx, &sess.join("cold.jsonl"), std::time::SystemTime::now())?;
+    fs::remove_dir(&sess)?;
+
+    rename_project_in(rename_args(&old, &new, true, false), &fx.projects, &fx.archive)?;
+    assert!(new.exists() && !old.exists());
+    let new_archive = fx.archive.join(encode_project_dir(&new.to_string_lossy()));
+    assert!(new_archive.join("cold.jsonl.zst").exists());
+    Ok(())
+}
+
+#[test]
+fn rename_refuses_when_target_has_archived_sessions() -> Result<()> {
+    let fx = WorkspaceFixture::new()?;
+    let old = fx.make_project("app", &[("live", "a"), ("cold", "b")])?;
+    let new = fx.work.join("renamed");
+    let sess = fx.session_dir_for(&old);
+    archive_file(&fx, &sess.join("cold.jsonl"), std::time::SystemTime::now())?;
+    fs::create_dir_all(fx.archive.join(encode_project_dir(&new.to_string_lossy())))?;
+
+    let res = rename_project_in(rename_args(&old, &new, true, false), &fx.projects, &fx.archive);
+    assert!(res.is_err());
+    assert!(old.exists() && sess.join("live.jsonl").exists(), "nothing moved");
+    Ok(())
+}
+
+#[test]
+fn search_finds_archived_sessions_after_rename() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = fs::canonicalize(tmp.path())?;
+    let (old, new) = (home.join("app"), home.join("renamed"));
+    fs::create_dir_all(&old)?;
+    let sess = home.join(".claude/projects").join(encode_project_dir(&old.to_string_lossy()));
+    fs::create_dir_all(&sess)?;
+    for (id, word) in [("live-1", "walrus"), ("cold-1", "narwhal")] {
+        let ts = if id == "cold-1" { "2020-01-15T12:00:00Z".to_string() } else { chrono::Utc::now().to_rfc3339() };
+        fs::write(
+            sess.join(format!("{id}.jsonl")),
+            format!(
+                "{{\"type\":\"user\",\"cwd\":\"{}\",\"timestamp\":\"{ts}\",\"message\":{{\"role\":\"user\",\"content\":\"about the {word}\"}}}}\n",
+                old.display()
+            ),
+        )?;
+    }
+    let cct = |args: &[&str]| -> Result<String> {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_cct"))
+            .args(args)
+            .env("HOME", &home)
+            .current_dir(&home)
+            .output()?;
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        Ok(String::from_utf8(out.stdout)?)
+    };
+    let (old_s, new_s) = (old.to_string_lossy(), new.to_string_lossy());
+    assert!(cct(&["search", "--json", "-g", "narwhal"])?.contains("cold-1"));
+    cct(&["archive", "--older-than", "90d", "-y"])?;
+    assert!(!sess.join("cold-1.jsonl").exists() && sess.join("live-1.jsonl").exists());
+
+    cct(&["rename", &old_s, &new_s])?;
+    assert!(cct(&["search", "--json", "-p", &new_s, "narwhal"])?.contains("cold-1"));
+    for _ in 0..2 {
+        let found = cct(&["search", "--json", "-g", "narwhal"])?;
+        assert_eq!(found.lines().count(), 1, "{found}");
+        assert!(found.contains("renamed"), "{found}");
+    }
+    assert!(cct(&["search", "--json", "-p", &new_s, "walrus"])?.contains("live-1"));
     Ok(())
 }
 

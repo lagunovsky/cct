@@ -1,13 +1,13 @@
 //! Incremental update against an existing index.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{bail, Result};
 
-use crate::fs_scan::{is_appendable_jsonl, DiscoveredFile};
+use crate::fs_scan::{collect_unindexed_archived, is_appendable_jsonl, DiscoveredFile};
 use crate::term::fmt_size;
 
 use super::build::{
@@ -91,11 +91,12 @@ pub fn build_plan_scoped(
     let enabled = manifest.indexes.unwrap_or_else(IndexKind::all);
     let catalog = read_catalog(index_dir)?;
 
-    let scanned: BTreeMap<PathBuf, DiscoveredFile> =
+    let mut scanned: BTreeMap<PathBuf, DiscoveredFile> =
         files.into_iter().map(|f| (f.path.clone(), f)).collect();
 
     let mut catalog_by_path: BTreeMap<PathBuf, CatalogEntry> = BTreeMap::new();
     let mut preserved: Vec<CatalogEntry> = Vec::new();
+    let mut archived: HashSet<PathBuf> = HashSet::new();
     for entry in catalog {
         if let Some(scope) = scope {
             if !entry.path.starts_with(scope) {
@@ -106,10 +107,18 @@ pub fn build_plan_scoped(
         // A session moved to the archive keeps its index documents: the live
         // file is gone from the scan, but that must not read as a deletion.
         if !scanned.contains_key(&entry.path) && crate::archive::is_archived(&entry.path) {
+            archived.insert(entry.path.clone());
             preserved.push(entry);
             continue;
         }
         catalog_by_path.insert(entry.path.clone(), entry);
+    }
+
+    if crate::path_codec::projects_dir().is_ok_and(|p| p == source) {
+        let root = crate::archive::archive_root()?;
+        for file in collect_unindexed_archived(&root, &source, &archived, scope)? {
+            scanned.entry(file.path.clone()).or_insert(file);
+        }
     }
 
     let mut force_reindex = BTreeSet::new();

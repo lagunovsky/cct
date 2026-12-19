@@ -36,7 +36,8 @@ usually much shorter age.
 age-based cleanup doesn't reap it straight away; `--keep-mtime` keeps the
 original at your own risk.
 
-`cct rename` and `cct transfer` skip archived sessions; unarchive them first.
+`cct rename` moves a project's archived sessions along with the live ones.
+`cct transfer` skips them; unarchive them first.
 
 ## Background updates
 

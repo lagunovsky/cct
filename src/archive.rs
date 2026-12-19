@@ -89,6 +89,29 @@ fn compress_file(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Keeps the mtime: for an archived session it is the last activity.
+pub fn replace_in_zst(path: &Path, old: &[u8], new: &[u8]) -> Result<()> {
+    let data = read_zst(path)?;
+    if crate::rename::count_overlapping(&data, old) == 0 {
+        return Ok(());
+    }
+    let updated = crate::rename::replace_all(&data, old, new);
+    drop(data);
+    let mtime = fs::metadata(path).ok().and_then(|m| m.modified().ok());
+    let tmp = path.with_extension("zst.tmp");
+    let out = File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
+    let mut encoder = zstd::stream::Encoder::new(out, ZSTD_LEVEL)?;
+    encoder.write_all(&updated)?;
+    let mut out = encoder.finish()?;
+    out.flush()?;
+    if let Some(mtime) = mtime {
+        let _ = out.set_times(fs::FileTimes::new().set_modified(mtime));
+    }
+    drop(out);
+    fs::rename(&tmp, path).with_context(|| format!("replace {}", path.display()))?;
+    Ok(())
+}
+
 /// Decompress `src` into `dst` (atomically via tmp+rename). By default the
 /// restored file gets a current mtime ON PURPOSE: Claude Code's cleanup
 /// deletes transcripts by file age, and a restored session must not be reaped

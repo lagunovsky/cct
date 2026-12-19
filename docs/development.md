@@ -16,7 +16,7 @@ directories.
   one session with time windows.
 - `tests/rename_transfer_tests.rs` — `rename` and `transfer` against an
   injected projects directory: cwd rewriting at path boundaries, subdirectories,
-  titles, dry runs, finding sessions in any project.
+  archived sessions, titles, dry runs, finding sessions in any project.
 - `tests/archive_tests.rs` — archive / unarchive round trips, subdirectories,
   separate ages for headless sessions.
 - Unit tests next to the code: text extraction and line classification

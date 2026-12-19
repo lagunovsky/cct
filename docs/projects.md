@@ -20,7 +20,12 @@ cct rename --dry-run . ../new             # preview
 It moves the directory on disk, renames `~/.claude/projects/<encoded-old>` to
 `<encoded-new>`, and rewrites the old absolute path everywhere in the session
 files — `cwd` included, and only at path boundaries, so `/app` doesn't touch
-`/app2`. The next search re-indexes the moved files.
+`/app2`. The project's memory (`memory/` in the same directory) moves along.
+Archived sessions move too: `~/.claude/archive/<encoded-old>` is renamed and the
+path rewritten inside the compressed files, so a large archive takes a while.
+The next search re-indexes the moved files.
+
+It refuses when the new path already has sessions of its own, live or archived.
 
 ## transfer
 
@@ -46,4 +51,5 @@ have a session by that name, the error lists them and `--from` picks one.
 The picker takes Space to toggle, `a` / `A` to select all / none, `/` to
 filter, Enter to confirm.
 
-Archived sessions are skipped by both commands — `cct unarchive` them first.
+`transfer` skips archived sessions — `cct unarchive` them first — and leaves the
+project's memory where it is.

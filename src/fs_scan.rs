@@ -1,6 +1,6 @@
 //! Discovery of Claude Code project files: sessions, subagent logs, text-like tool results.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -244,6 +244,40 @@ pub fn collect_archived_layout(
         return Ok(out);
     }
     collect_archived_dir(archive_root, archive_root, projects_root, &mut out)?;
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+/// Archived files of projects with no archived entry in the catalog (`known`),
+/// i.e. ones `cct rename` has moved.
+pub fn collect_unindexed_archived(
+    archive_root: &Path,
+    projects_root: &Path,
+    known: &HashSet<PathBuf>,
+    scope: Option<&Path>,
+) -> Result<Vec<DiscoveredFile>> {
+    let mut out = Vec::new();
+    if !archive_root.is_dir() {
+        return Ok(out);
+    }
+    let known_projects: HashSet<&std::ffi::OsStr> = known
+        .iter()
+        .filter_map(|p| p.strip_prefix(projects_root).ok()?.components().next())
+        .map(|c| c.as_os_str())
+        .collect();
+    for entry in fs::read_dir(archive_root)
+        .with_context(|| format!("read dir {}", archive_root.display()))?
+    {
+        let entry = entry?;
+        let name = entry.file_name();
+        if known_projects.contains(name.as_os_str())
+            || scope.is_some_and(|s| !projects_root.join(&name).starts_with(s))
+            || !entry.file_type()?.is_dir()
+        {
+            continue;
+        }
+        collect_archived_dir(&entry.path(), archive_root, projects_root, &mut out)?;
+    }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(out)
 }

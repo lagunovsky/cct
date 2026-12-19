@@ -97,11 +97,11 @@ pub enum Cmd {
     #[command(visible_alias = "c")]
     Compact(CompactCmd),
 
-    /// Rename a project: physically move the directory and migrate all its sessions.
+    /// Rename a project: move the directory and all its sessions, archived ones and memory included.
     #[command(visible_alias = "rn")]
     Rename(RenameCmd),
 
-    /// Transfer specific sessions between projects.
+    /// Transfer specific sessions between projects (not archived ones; memory stays).
     #[command(
         visible_alias = "tr",
         override_usage = "cct transfer [OPTIONS] <SESSION>... <TARGET>\n       cct transfer [OPTIONS] <TARGET>"
